@@ -25,6 +25,13 @@ for (const row of osm.addresses) {
   osmByRoad.set(road,group)
 }
 
+function resolveCoords(code, roadAddress) {
+  const roadPoints = (osmByRoad.get(keyOf(roadAddress)) || []).filter(([,gu,dong]) => (!gu || gu===wardOf(code)) && (!dong || dong===districts[code]))
+  const [, , , lat,lon] = roadPoints[0] || []
+  const nearby = roadPoints.every(([, , , y,x]) => distance(lat,lon,y,x) <= 80)
+  return lat && lon && nearby ? { lat,lon,source:'OpenStreetMap' } : null
+}
+
 export function fromPostOffice(input) {
   const text = input.normalize('NFC').trim()
   const ward = text.match(/(?:^|\s|천안시)(서북구|동남구)(?=\s|[가-힣])/)?.[1]
@@ -36,14 +43,55 @@ export function fromPostOffice(input) {
       .filter(([,code]) => (!ward || wardOf(code)===ward) && (!dong || districts[code]===dong))
   if (!rows.length) return null
   const parcels = new Set(rows.map(([,code,lot]) => code+' '+lot))
-  if (parcels.size > 1) return { ambiguous:true }
+  if (parcels.size > 1) return { ambiguous:true, candidates:searchAddresses(text) }
   const [road,code,lot] = rows[0]
   const roadAddress = rows.every(row => row[0]===road) ? road : ''
-  const roadPoints = (osmByRoad.get(keyOf(roadAddress)) || []).filter(([,gu,dong]) => (!gu || gu===wardOf(code)) && (!dong || dong===districts[code]))
-  const [, , , lat,lon] = roadPoints[0] || []
-  const nearby = roadPoints.every(([, , , y,x]) => distance(lat,lon,y,x) <= 80)
-  const coords = lat && lon && nearby ? { lat,lon,source:'OpenStreetMap' } : null
+  const coords = resolveCoords(code, roadAddress)
   return { ...buildAddress(code,lot,roadAddress),coords,source:addresses.source,sourceDate:addresses.date }
+}
+
+export function searchAddresses(query) {
+  const raw = String(query || '').normalize('NFC').trim()
+  if (!raw) return []
+
+  const compactQuery = raw
+      .replace(/^(?:충청남도|충남)\s*/,'')
+      .replace(/^천안시?\s*/,'')
+      .replace(/\s+/g,'')
+
+  const seen = new Set()
+  const candidates = []
+
+  for (const [road, code, lot] of addresses.rows) {
+    const dong = districts[code] || ''
+    const ward = wardOf(code)
+    const fullLabel = '충남 천안시 '+ward+' '+(road || (dong+' '+lot))
+    const subLabel = road ? dong+' '+lot : '지번 '+lot
+    const searchable = (ward+dong+(road || '')+lot).replace(/\s+/g,'')
+
+    if (!searchable.includes(compactQuery)) continue
+
+    const dedupeKey = code+'|'+lot+'|'+(road || '')
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+
+    const coords = resolveCoords(code, road || '')
+    candidates.push({
+      label: fullLabel,
+      subLabel,
+      queryValue: road || (dong+' '+lot),
+      lookup: {
+        ...buildAddress(code,lot,road,dong),
+        coords,
+        source:addresses.source,
+        sourceDate:addresses.date,
+      },
+    })
+
+    if (candidates.length >= 8) break
+  }
+
+  return candidates
 }
 
 export function buildAddress(code,lot,road,dongName) {

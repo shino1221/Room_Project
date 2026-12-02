@@ -52,38 +52,147 @@ async function kakao(path, params) {
   return data.documents
 }
 
-export async function resolveAddress(address) {
-  const local = fromPostOffice(address)
-  if (local?.ambiguous) {
-    throw Object.assign(new Error('같은 주소가 여러 곳에 있습니다. 서북구 또는 동남구를 포함해 입력하세요.'),{ status:422 })
+function toCandidateFromDoc(doc) {
+  const a = doc.address
+  const r = doc.road_address
+  const lat = Number(doc.y), lon = Number(doc.x)
+  const coords = lat>=36.5 && lat<=37.1 && lon>=126.9 && lon<=127.5 ? { lat, lon, source:'카카오 주소 검색' } : null
+
+  if (a && supportedCode(a.b_code) && a.main_address_no) {
+    const lot = (a.mountain_yn === 'Y' ? '산' : '') + a.main_address_no + (a.sub_address_no ? '-'+a.sub_address_no : '')
+    const road = r && [r.road_name, r.main_building_no + (r.sub_building_no ? '-'+r.sub_building_no : '')].filter(Boolean).join(' ')
+    const eupMyeon = a.region_3depth_h_name && /[읍면]$/.test(a.region_3depth_h_name) ? a.region_3depth_h_name : ''
+    const dongName = a.region_3depth_name?.startsWith(eupMyeon) ? a.region_3depth_name : [eupMyeon, a.region_3depth_name].filter(Boolean).join(' ')
+    const built = buildAddress(a.b_code, lot, road, dongName)
+    return {
+      label: doc.road_address?.address_name || doc.address_name,
+      subLabel: [dongName, lot, r?.building_name].filter(Boolean).join(' · '),
+      queryValue: doc.road_address?.address_name || doc.address_name,
+      lookup: { ...built, coords, source:'카카오 주소 검색' }
+    }
   }
-  if (local?.coords) return local
+
+  const fullName = doc.address_name || ''
+  if (!/천안시/.test(fullName)) return null
+  const dongMatch = fullName.match(/([가-힣0-9]+(?:동|읍|면|리))(?:\s|$)/)?.[1] || ''
+  const region = /동남구/.test(fullName) ? '44131' : '44133'
+  return {
+    label: doc.place_name ? `${doc.place_name}` : fullName,
+    subLabel: fullName,
+    queryValue: fullName,
+    lookup: {
+      name: doc.place_name ? `${fullName} (${doc.place_name})` : fullName,
+      jibun: fullName,
+      dong: dongMatch,
+      region,
+      parcel: null,
+      coords,
+      source: '카카오 지역 검색'
+    }
+  }
+}
+
+export async function resolveAddress(address, isAutocomplete = false) {
+  const trimmed = address.trim()
+  const cheonanQuery = /천안/.test(trimmed) ? trimmed : `충남 천안시 ${trimmed}`
+  const local = fromPostOffice(trimmed)
+  if (!isAutocomplete && local?.coords && !local?.ambiguous) return local
 
   try {
-    const docs = await kakao('search/address',{ query:local?.name || address,analyze_type:'exact' })
+    const docs = await kakao('search/address',{ query:local?.name || cheonanQuery, page:1, size:15 })
     const matches = docs.filter(d => {
       const a = d.address
       return a && supportedCode(a.b_code) && a.main_address_no && ['ROAD_ADDR','REGION_ADDR'].includes(d.address_type)
     })
-    if (matches.length !== 1) {
-      if (local) return local
-      if (docs.length && !matches.length) throw Object.assign(new Error('천안시 주소를 입력하세요.'),{ status:422 })
-      throw Object.assign(new Error('주소 한 곳을 찾을 수 없습니다. 도로명과 건물번호 또는 동과 지번을 확인하세요.'),{ status:422 })
+
+    // 버튼 클릭 시 정확히 1건 매칭되면 바로 점검 화면으로 이동
+    if (!isAutocomplete && matches.length === 1) {
+      const d=matches[0], a=d.address
+      const lot=(a.mountain_yn === 'Y' ? '산' : '') + a.main_address_no + (a.sub_address_no ? '-'+a.sub_address_no : '')
+      const road=d.road_address && [d.road_address.road_name,d.road_address.main_building_no+(d.road_address.sub_building_no ? '-'+d.road_address.sub_building_no:'')].join(' ')
+      const eupMyeon = a.region_3depth_h_name && /[읍면]$/.test(a.region_3depth_h_name) ? a.region_3depth_h_name : ''
+      const dongName = a.region_3depth_name?.startsWith(eupMyeon) ? a.region_3depth_name : [eupMyeon, a.region_3depth_name].filter(Boolean).join(' ')
+      const result=buildAddress(a.b_code,lot,road,dongName)
+      if (local && JSON.stringify(local.parcel)!==JSON.stringify(result.parcel)) return local
+      const lat=Number(d.y),lon=Number(d.x)
+      const coords=lat>=36.5 && lat<=37.1 && lon>=126.9 && lon<=127.5 ? {lat,lon,source:'카카오 주소 검색'} : null
+      return local ? { ...local,coords } : { ...result,coords,source:'카카오 주소 검색' }
     }
-    const d=matches[0], a=d.address
-    const lot=(a.mountain_yn === 'Y' ? '산' : '') + a.main_address_no + (a.sub_address_no ? '-'+a.sub_address_no : '')
-    const road=d.road_address && [d.road_address.road_name,d.road_address.main_building_no+(d.road_address.sub_building_no ? '-'+d.road_address.sub_building_no:'')].join(' ')
-    const eupMyeon = a.region_3depth_h_name && /[읍면]$/.test(a.region_3depth_h_name) ? a.region_3depth_h_name : ''
-    const dongName = a.region_3depth_name?.startsWith(eupMyeon) ? a.region_3depth_name : [eupMyeon, a.region_3depth_name].filter(Boolean).join(' ')
-    const result=buildAddress(a.b_code,lot,road,dongName)
-    if (local && JSON.stringify(local.parcel)!==JSON.stringify(result.parcel)) return local
-    const lat=Number(d.y),lon=Number(d.x)
-    const coords=lat>=36.5 && lat<=37.1 && lon>=126.9 && lon<=127.5 ? {lat,lon,source:'카카오 주소 검색'} : null
-    return local ? { ...local,coords } : { ...result,coords,source:'카카오 주소 검색' }
+
+    // "두정동 서" 처럼 [동/읍/면 + 뒤따르는 건물명 일부] 패턴 분리
+    const partMatch = trimmed.match(/^(?:(?:충청남도|충남)\s*)?(?:천안시?\s*)?(?:(?:서북구|동남구)\s*)?([가-힣0-9]+(?:동|읍|면|리))\s+(.+)$/)
+    const areaOnly = partMatch ? partMatch[1] : (trimmed.match(/([가-힣0-9]+(?:동|읍|면|리))$/)?.[1] || '')
+    const nameFilter = partMatch ? partMatch[2].replace(/\s+/g, '') : ''
+
+    // 카카오 키워드 검색을 병렬로 여러 갈래 호출해 최대 30개 후보 수집
+    const queries = partMatch
+        ? [`충남 천안시 ${areaOnly} ${partMatch[2]}`, `충남 천안시 ${areaOnly} ${partMatch[2]} 빌라`, `충남 천안시 ${areaOnly} ${partMatch[2]} 원룸`]
+        : areaOnly
+            ? [`${cheonanQuery} 원룸`, `${cheonanQuery} 아파트`, `${cheonanQuery} 빌라`]
+            : [cheonanQuery, `${cheonanQuery} 빌라`, `${cheonanQuery} 원룸`]
+
+    const keywordResults = await Promise.all(
+        queries.map(q => kakao('search/keyword',{ query:q, page:1, size:15 }).catch(() => []))
+    )
+
+    const seen = new Set()
+    const rawKeywordDocs = []
+    for (const group of keywordResults) {
+      for (const d of group) {
+        const addrText = d.road_address_name || d.address_name || ''
+        if (!/천안시/.test(addrText)) continue
+        const key = `${d.place_name}|${addrText}`
+        if (seen.has(key)) continue
+        if (nameFilter && !(d.place_name || '').replace(/\s+/g,'').includes(nameFilter) && !addrText.replace(/\s+/g,'').includes(nameFilter)) continue
+        seen.add(key)
+        rawKeywordDocs.push(d)
+        if (rawKeywordDocs.length >= 30) break
+      }
+      if (rawKeywordDocs.length >= 30) break
+    }
+
+    // 상위 후보들의 상세 지번/도로명 좌표를 병렬로 한 번에 변환 (속도 최적화)
+    const converted = await Promise.all(
+        rawKeywordDocs.map(async (d) => {
+          const addrText = d.road_address_name || d.address_name || ''
+          const detail = await kakao('search/address',{ query:addrText, page:1, size:1 }).catch(() => [])
+          if (detail[0]) {
+            return toCandidateFromDoc({
+              ...detail[0],
+              road_address: detail[0].road_address
+                  ? { ...detail[0].road_address, building_name: d.place_name }
+                  : null
+            })
+          }
+          return toCandidateFromDoc({ place_name: d.place_name, address_name: addrText, y: d.y, x: d.x })
+        })
+    )
+
+    const mergedCandidates = converted.filter(Boolean)
+
+    // 도로명/지번 직접 입력 시의 주소 검색 결과도 함께 포함
+    if (!areaOnly) {
+      for (const d of docs) {
+        if (mergedCandidates.length >= 30) break
+        const c = toCandidateFromDoc(d)
+        if (c && !mergedCandidates.some(m => m.queryValue === c.queryValue && m.subLabel === c.subLabel)) {
+          mergedCandidates.push(c)
+        }
+      }
+    }
+
+    if (mergedCandidates.length > 0) {
+      return { candidates: mergedCandidates.slice(0, 30) }
+    }
+
+    if (isAutocomplete) return { candidates: [] }
+    if (local) return local
+    throw Object.assign(new Error('천안시 주소를 찾지 못했습니다. 동·읍·면 또는 건물명을 확인하세요.'),{ status:422 })
   } catch (err) {
+    if (isAutocomplete) return { candidates: [] }
     if (local) return local
     if (err.status) throw err
-    throw Object.assign(new Error('천안시 주소를 찾지 못했습니다. 천안시의 구와 건물번호 또는 지번을 확인하세요.'),{ status:422 })
+    throw Object.assign(new Error('천안시 주소를 찾지 못했습니다. 천안시의 동·읍·면 또는 도로명·지번을 확인하세요.'),{ status:422 })
   }
 }
 
@@ -93,6 +202,7 @@ const safeResult = async operation => {
 }
 
 export async function getBuildings(parcel) {
+  if (!parcel) return { items:[], checked:new Date().toISOString() }
   const titles = await publicRows('BldRgstHubService/getBrTitleInfo',{ ...parcel,_type:'json' },process.env.BUILDING_KEY,10)
   return { items:titles.map((t,i) => ({
       id:String(t.mgmBldrgstPk || i),
@@ -103,7 +213,6 @@ export async function getBuildings(parcel) {
       isViolation: t.vltnBldYn === '1' ? true : t.vltnBldYn === '0' ? false : null,
     })), checked:new Date().toISOString() }
 }
-
 
 async function readDeals(region, home, month) {
   const sources = { '단독·다가구':['SHRent',process.env.RENT_KEY],'연립·다세대':['RHRent',process.env.ROW_RENT_KEY],아파트:['AptRent',process.env.APT_RENT_KEY] }
@@ -124,7 +233,8 @@ export async function loadDeals(region, home, month) {
   const data = readDeals(region,home,month)
   monthCache.set(id,{ data,until:Date.now()+3600000 })
   try { return await data } catch (e) { monthCache.delete(id); throw e }
-}// getEnvironment 함수 바로 위쪽에 추가
+}
+
 let cheonanStopsCache = null
 
 export async function getEnvironment(lat, lon) {
@@ -155,7 +265,6 @@ export async function getEnvironment(lat, lon) {
     const refStops = nearbyReference(lat, lon)?.BUS ?? []
     if (refStops.length > 0) return refStops
 
-    // 카카오에서 반경 500m 내 '정류장' 검색 (필터 없이 거리순 전체 매칭)
     const docs = await kakao('search/keyword', {
       query: '정류장',
       x: lon,
@@ -173,7 +282,6 @@ export async function getEnvironment(lat, lon) {
       }))
     }
 
-    // 카카오 키워드 '정류장'에 안 잡히는 경우, 주변 주요 지점(삼은리/직산) 기반 공식 정류장 매칭
     const nearbyDocs = await kakao('search/keyword', {
       query: '삼은',
       x: lon,

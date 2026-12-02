@@ -12,11 +12,53 @@ const criteria = [
 
 export default function App() {
   const [address,setAddress] = useState('')
+  const [candidates,setCandidates] = useState([])
   const [lookup,setLookup] = useState(null)
   const [loading,setLoading] = useState(false)
+  const [searchingList,setSearchingList] = useState(false)
   const [error,setError] = useState('')
-  const request = useRef(null), dialog = useRef(null), results = useRef(null)
-  useEffect(() => () => request.current?.abort(),[])
+  const request = useRef(null), autoRequest = useRef(null), dialog = useRef(null), results = useRef(null)
+  const skipAutoRef = useRef(false)
+
+  useEffect(() => () => {
+    request.current?.abort()
+    autoRequest.current?.abort()
+  },[])
+
+  useEffect(() => {
+    if (skipAutoRef.current) {
+      skipAutoRef.current = false
+      return
+    }
+    const value = address.trim()
+    if (!value) {
+      autoRequest.current?.abort()
+      setCandidates([])
+      setSearchingList(false)
+      return
+    }
+
+    const timer = setTimeout(async () => {
+      autoRequest.current?.abort()
+      const controller = new AbortController()
+      autoRequest.current = controller
+      setSearchingList(true)
+      try {
+        const data = await api('address', { address: value, autocomplete: true }, controller.signal)
+        if (!controller.signal.aborted && Array.isArray(data?.candidates)) {
+          setCandidates(data.candidates)
+          if (data.candidates.length > 0) setError('')
+        }
+      } catch {
+        // 자동완성 일시 오류 무시
+      } finally {
+        if (!controller.signal.aborted) setSearchingList(false)
+      }
+    }, 300)
+
+    return () => clearTimeout(timer)
+  }, [address])
+
   async function check(e) {
     e.preventDefault()
     const value = address.trim()
@@ -24,20 +66,37 @@ export default function App() {
       setError('도로명주소 또는 지번을 입력하세요.')
       return
     }
+    autoRequest.current?.abort()
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
     setLoading(true)
     setError('')
+    setCandidates([])
     setLookup(null)
     try {
-      setLookup(await api('address',{address:value},controller.signal))
-      requestAnimationFrame(() => results.current?.focus({preventScroll:true}))
+      const data = await api('address',{address:value},controller.signal)
+      if (Array.isArray(data?.candidates) && data.candidates.length > 0) {
+        setCandidates(data.candidates)
+      } else {
+        setLookup(data)
+        requestAnimationFrame(() => results.current?.focus({preventScroll:true}))
+      }
     } catch(err) {
       if (!controller.signal.aborted) setError(err.message)
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
+  }
+
+  function selectCandidate(item) {
+    skipAutoRef.current = true
+    autoRequest.current?.abort()
+    setAddress(item.queryValue)
+    setCandidates([])
+    setError('')
+    setLookup(item.lookup)
+    requestAnimationFrame(() => results.current?.focus({preventScroll:true}))
   }
 
   return <>
@@ -46,23 +105,86 @@ export default function App() {
       <button className="criterion-link" onClick={() => dialog.current.showModal()}><CircleHelp size={17}/> 점검 기준</button>
     </div></header>
     <main>
-      <section className={'hero'+(lookup ? ' compact':'')}><div className="shell hero-layout">
+      <section className={'hero'+(lookup ? ' compact':'')} style={{ overflow: 'visible', position: 'relative', zIndex: 20 }}><div className="shell hero-layout" style={{ overflow: 'visible' }}>
         <div className="hero-copy" hidden={Boolean(lookup)}>
           <span className="region-label"><MapPin size={15}/> 천안 전월세 점검</span>
           <h1>계약 전,<br/>주소부터 점검.</h1>
           <p>찾아둔 집의 주소를 입력하세요.<br className="desktop-break"/> 시세와 계약, 주변 환경을 한곳에서 살펴볼 수 있습니다.</p>
         </div>
         {!lookup && <div className="door-art" aria-hidden="true"><div className="wood-frame"><div className="door-leaf"><div className="door-window"/><i/></div></div><div className="door-shadow"/></div>}
-        <div className="address-area">
+        <div className="address-area" style={{ position: 'relative' }}>
           <form onSubmit={check} className="address-form">
             <label htmlFor="address">매물 주소</label>
             <div className={'address-input'+(error ? ' invalid':'')}>
               <MapPin size={21}/>
-              <input id="address" type="search" autoComplete="off" maxLength={150} value={address} onChange={e => { setAddress(e.target.value); if (error) setError('') }} placeholder="예) 천안시 서북구 두정로 146" aria-describedby={error ? 'lookup-error':'address-hint'}/>
+              <input id="address" type="search" autoComplete="off" maxLength={150} value={address} onChange={e => { setAddress(e.target.value); if (error) setError('') }} placeholder="예) 두정동, 두정동 서, 직산읍, 두정로 146" aria-describedby={error ? 'lookup-error':'address-hint'}/>
               <button className="primary" type="submit" disabled={loading}><Search size={17}/>{loading ? '주소 확인 중':'주소 점검'}</button>
             </div>
           </form>
-          {error ? <p className="lookup-error" id="lookup-error" role="alert">{error}</p> : <p className="coverage" id="address-hint">두정동 · 성정동 · 쌍용동 · 안서동</p>}
+          {error ? <p className="lookup-error" id="lookup-error" role="alert">{error}</p> : <p className="coverage" id="address-hint">{searchingList ? '주변 매물 주소를 불러오는 중...' : '천안 전 지역 읍·면·동'}</p>}
+          {candidates.length > 0 && (
+              <div
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    left: 0,
+                    right: 0,
+                    zIndex: 9999,
+                    marginTop: '8px',
+                    backgroundColor: '#fffdf9',
+                    borderRadius: '14px',
+                    border: '1px solid #d6cbb9',
+                    boxShadow: '0 14px 32px rgba(37, 26, 20, 0.28)',
+                    overflow: 'hidden'
+                  }}
+              >
+
+              <div style={{ padding: '8px 14px', backgroundColor: '#f5efe6', borderBottom: '1px solid #e6ddd0', fontSize: '12px', color: '#6b635b', fontWeight: 600 }}>
+                  검색 결과 {candidates.length}건 · 주소를 선택하세요
+                </div>
+                <ul
+                    role="listbox"
+                    aria-label="주소 검색 결과"
+                    style={{
+                      listStyle: 'none',
+                      margin: 0,
+                      padding: '6px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      maxHeight: '340px',
+                      overflowY: 'auto'
+                    }}
+                >
+                  {candidates.map((item, idx) => (
+                      <li key={idx}>
+                        <button
+                            type="button"
+                            onClick={() => selectCandidate(item)}
+                            style={{
+                              width: '100%',
+                              textAlign: 'left',
+                              padding: '10px 14px',
+                              border: 'none',
+                              borderRadius: '10px',
+                              backgroundColor: 'transparent',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '2px',
+                              transition: 'background-color 0.15s'
+                            }}
+                            onMouseEnter={e => { e.currentTarget.style.backgroundColor = '#f3ede2' }}
+                            onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent' }}
+                        >
+                          <strong style={{ fontSize: '14px', color: '#251a14', fontWeight: 700 }}>{item.label}</strong>
+                          <small style={{ fontSize: '12px', color: '#6b635b' }}>{item.subLabel}</small>
+                        </button>
+                      </li>
+                  ))}
+                </ul>
+              </div>
+          )}
         </div>
       </div></section>
       {lookup ? <section className="shell report-wrap" ref={results} tabIndex={-1} aria-label="주소 점검 결과">
@@ -86,4 +208,3 @@ export default function App() {
     </dialog>
   </>
 }
-

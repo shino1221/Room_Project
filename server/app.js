@@ -22,10 +22,11 @@ app.use(express.json({ limit:'8kb' }))
 const bad = (res,msg) => res.status(400).json({ error:msg })
 
 app.post('/api/address', async (req,res) => {
-  const { address } = req.body || {}
+  const { address, autocomplete } = req.body || {}
   if (typeof address !== 'string' || !address.trim() || address.length>150) return bad(res,'도로명주소나 지번을 확인하세요.')
-  res.json(await resolveAddress(address.trim()))
+  res.json(await resolveAddress(address.trim(), Boolean(autocomplete)))
 })
+
 app.post('/api/building', async (req,res) => {
   const { sigunguCd,bjdongCd,platGbCd,bun,ji } = req.body || {}
   if (!Object.values(districts).includes(sigunguCd) || !/^\d{5}$/.test(bjdongCd) || !/^[01]$/.test(platGbCd) || ![bun,ji].every(x => /^\d{4}$/.test(x))) return bad(res,'지번을 확인하세요.')
