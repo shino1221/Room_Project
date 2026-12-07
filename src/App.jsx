@@ -7,7 +7,7 @@ const criteria = [
   { id:'price',title:'가격 경쟁력',icon:BarChart3,short:'같은 동의 유사 실거래와 비교',detail:'같은 법정동·주택 유형·계약 방식에서 면적이 ±20%인 거래를 비교합니다. 월세는 보증금도 ±20%로 맞춥니다. 최근 6개월에 거래가 5건 미만이면 12개월로 넓힙니다. ㎡당 가격이 거래 중앙값의 90%·95%·105%·110% 이하일 때 순서대로 100·80·60·40점, 110%를 넘으면 20점입니다.' },
   { id:'contract',title:'계약 위험 신호',icon:ShieldCheck,short:'건축물대장과 보증금 관련 서류 확인',detail:'임대 권한 불일치, 미해결 권리 문제, HUG 상담에서 확인한 보증금 회수 우려, 위반건축물 표기를 확인합니다. 각 신호는 25점입니다. 확인할 서류가 남아 있으면 합계를 보류합니다.' },
   { id:'access',title:'생활 접근성',icon:TrainFront,short:'전철역·정류장·생활시설까지의 거리',detail:'500m 안 전철역은 60점입니다. 전철역이 없으면 버스정류장 거리에 따라 40점(300m 이내), 20점(500m 이내)을 줍니다. 편의점·대형마트·병원·약국은 각각 500m 안에 있으면 10점입니다.' },
-  { id:'night',title:'귀갓길 환경',icon:Moon,short:'생활방범 CCTV와 야간 현장 확인',detail:'생활방범 CCTV가 100m 이내이면 40점, 300m 이내이면 20점입니다. 야간 방문에서 어두운 구간이 없으면 30점, 시야가 가려지는 구간이 없으면 30점입니다.' },
+  { id:'night',title:'귀갓길 환경',icon:Moon,short:'생활방범 CCTV와 300m 내 생활 거점 거리',detail:'생활방범 CCTV가 100m 이내이면 60점, 200m 이내이면 40점, 300m 이내이면 20점입니다. 300m 이내 편의점(20점)과 버스정류장·전철역(20점) 여부를 합산해 100점 만점으로 계산합니다.' },
 ]
 
 export default function App() {
@@ -117,7 +117,7 @@ export default function App() {
             <label htmlFor="address">매물 주소</label>
             <div className={'address-input'+(error ? ' invalid':'')}>
               <MapPin size={21}/>
-              <input id="address" type="search" autoComplete="off" maxLength={150} value={address} onChange={e => { setAddress(e.target.value); if (error) setError('') }} placeholder="예) 두정동, 두정동 서, 직산읍, 두정로 146" aria-describedby={error ? 'lookup-error':'address-hint'}/>
+              <input id="address" type="search" autoComplete="off" maxLength={150} value={address} onChange={e => { setAddress(e.target.value); if (error) setError('') }} placeholder="예) 두정동 또는 두정로 146" aria-describedby={error ? 'lookup-error':'address-hint'}/>
               <button className="primary" type="submit" disabled={loading}><Search size={17}/>{loading ? '주소 확인 중':'주소 점검'}</button>
             </div>
           </form>

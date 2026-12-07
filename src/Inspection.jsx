@@ -1,24 +1,98 @@
-import { ArrowUpRight, Building2, CircleCheck, ClipboardCheck, MapPin, TriangleAlert } from 'lucide-react'
+import { ArrowUpRight, Building2, Check, CircleCheck, ClipboardCheck, Copy, MapPin } from 'lucide-react'
 import { api } from './api.js'
-import { amount, cctvScore, dateLabel, formatNumber, homes, riskItems, riskScore, safetyScore } from './model.js'
+import { amount, dateLabel, formatNumber, homes, riskItems } from './model.js'
 import { useEffect, useRef, useState } from 'react'
 
 const namedPlaces = { SW8:'전철역',BUS:'버스정류장',CS2:'편의점',MT1:'대형마트',HP8:'병원',PM9:'약국',SC4:'학교' }
 const approvalDate = value => String(value || '').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1.$2.$3') || '미확인'
 
-function useResult(path, body) {
+function buildingAgeLabel(value) {
+  const match = String(value || '').match(/^(\d{4})/)
+  if (!match) return ''
+  const year = Number(match[1])
+  const nowYear = new Date().getFullYear()
+  if (!year || year > nowYear) return ''
+  const diff = nowYear - year
+  return diff === 0 ? '올해 준공' : `약 ${diff}년 차`
+}
+
+function summarizeBuildings(items) {
+  if (!items?.length) return null
+  if (items.some(b => b.isViolation === true)) return '위반건축물 표기 있음'
+  if (items.some(b => b.isViolation === false)) return '위반 표기 없음'
+  return '대장 원문 확인 필요'
+}
+
+function nightScore(cctv, envValue) {
+  if (!cctv) return null
+  const nearest = cctv.points?.[0]?.distance ?? Infinity
+  const cctvPts = nearest <= 100 ? 60 : nearest <= 200 ? 40 : nearest <= 300 ? 20 : 0
+
+  if (!envValue) return cctvPts
+  const convDist = (envValue.groups?.CS2?.items ?? envValue.reference?.CS2 ?? [])[0]?.distance ?? Infinity
+  const stopDist = (envValue.stops?.items ?? envValue.reference?.BUS ?? [])[0]?.distance ?? Infinity
+  const subwayDist = (envValue.groups?.SW8?.items ?? envValue.reference?.SW8 ?? [])[0]?.distance ?? Infinity
+  const convPts = convDist <= 300 ? 20 : 0
+  const transitPts = Math.min(stopDist, subwayDist) <= 300 ? 20 : 0
+
+  return cctvPts + convPts + transitPts
+}
+
+function PriceMeter({ report, submitted }) {
+  if (!report || report.score == null || !report.ratio) return null
+  const pct = Math.max(0, Math.min(100, Math.round(report.ratio * 50)))
+  const area = Number(submitted?.area)
+  const fairTotal = area > 0 && report.median > 0 ? Math.round(report.median * area) : null
+  const badge =
+      report.ratio <= 0.85 ? '시세 대비 저렴한 편' :
+          report.ratio <= 1.1 ? '주변 시세와 비슷한 수준' : '시세 대비 높은 편'
+
+  return (
+      <div style={{ marginTop: '12px', padding: '12px', borderRadius: '10px', background: '#faf7f2', border: '1px solid #e5dfd5' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px', fontWeight: 700, marginBottom: '8px' }}>
+          <span>{badge}</span>
+          <span>중앙값의 {formatNumber(report.ratio * 100)}%</span>
+        </div>
+        <div style={{ position: 'relative', height: '8px', borderRadius: '999px', background: 'linear-gradient(90deg, #16a34a 0%, #eab308 50%, #dc2626 100%)' }}>
+          <div style={{
+            position: 'absolute',
+            top: '-3px',
+            left: `calc(${pct}% - 7px)`,
+            width: '14px',
+            height: '14px',
+            borderRadius: '50%',
+            background: '#fff',
+            border: '2.5px solid #251a14',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.25)'
+          }} />
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#6b635b', marginTop: '6px' }}>
+          <span>저렴</span>
+          <span>중앙값(100%)</span>
+          <span>높음(200%+)</span>
+        </div>
+        {fairTotal != null && (
+            <p style={{ margin: '8px 0 0', fontSize: '12px', color: '#4b443d' }}>
+              전용 {area}㎡ 기준 유사 거래 중앙 환산액: <strong>약 {amount(fairTotal)}</strong>
+            </p>
+        )}
+      </div>
+  )
+}
+
+function useResult(path, body, retryKey = 0) {
   const [result,setResult] = useState(null)
   useEffect(() => {
     if (!path) return
     const controller = new AbortController()
     api(path,body,controller.signal).then(value => {
-      if (!controller.signal.aborted) setResult({ path,body,value })
+      if (!controller.signal.aborted) setResult({ path,body,retryKey,value })
     }).catch(err => {
-      if (!controller.signal.aborted) setResult({ path,body,error:err.message })
+      if (!controller.signal.aborted) setResult({ path,body,retryKey,error:err.message })
     })
     return () => controller.abort()
-  },[path,body])
-  return result?.path===path && result.body===body ? result : {}
+  },[path,body,retryKey])
+  return result?.path===path && result.body===body && result.retryKey===retryKey ? result : {}
 }
 
 function Panel({ id,title,children,meta }) {
@@ -53,6 +127,7 @@ function Price({ submitted, submit, result, lookup }) {
           : report.score==null ? '최근 '+report.months+'개월 유사 거래 '+report.count+'건 · 5건부터 점수를 계산합니다.'
               : '유사 거래 '+report.count+'건 · '+submitted.contract+' ㎡당 중앙값 '+amount(report.median)+' · 이 집은 중앙값의 '+formatNumber(report.ratio*100)+'%')}
     </p>}
+    <PriceMeter report={report} submitted={submitted} />
     {report?.rows.length>0 && <details className="detail"><summary>비교한 실거래 보기</summary><div className="table-wrap"><table>
       <thead><tr><th>계약일</th><th>전용면적</th><th>보증금</th><th>월세</th></tr></thead>
       <tbody>{report.rows.slice(0,15).map((row,i) => <tr key={i}><td>{row.date}</td><td>{row.area}㎡</td><td>{amount(row.deposit)}</td><td>{amount(row.rent)}</td></tr>)}</tbody>
@@ -60,45 +135,74 @@ function Price({ submitted, submit, result, lookup }) {
   </Panel>
 }
 
-function Contract({ building,records,setRecords,risk }) {
-  const [buildingId,setBuildingId] = useState('')
+function Contract({ building, buildingId, setBuildingId, onRetry }) {
   const rows = building.value?.items || []
-  const selected = rows.find(b => b.id===buildingId) || (rows.length===1 ? rows[0] : null)
-
-  useEffect(() => {
-    if (!selected || selected.isViolation == null) return
-    setRecords(prev => ({
-      ...prev,
-      violation: { value: selected.isViolation ? 'yes' : 'no' }
-    }))
-  }, [selected?.id, selected?.isViolation])
+  const preferred = rows.find(b => b.isViolation === true) || rows.find(b => b.isViolation === false) || rows[0] || null
+  const selected = rows.find(b => b.id===buildingId) || preferred
+  const age = buildingAgeLabel(selected?.approved)
 
   return <Panel id="contract" title="건물·계약 점검" meta="건축HUB · 정부24 · HUG">
+    <div className="evidence">
+      <h4><Building2 size={16}/> 건축물대장 조회 결과</h4>
+      {!building.value ? (
+          <div role="status">
+            <p>
+              {building.error
+                  ? '현재 건축물대장 공공데이터 응답이 지연되고 있습니다. 다시 조회하거나 아래 원문에서 확인하세요.'
+                  : '건물 정보를 조회하고 있습니다.'}
+            </p>
+            {building.error && (
+                <button
+                    type="button"
+                    className="secondary"
+                    onClick={onRetry}
+                    style={{ marginTop: '8px' }}
+                >
+                  대장 다시 조회
+                </button>
+            )}
+          </div>
+      ) : !rows.length ? (
+          <p>이 지번으로 등록된 건축물대장 요약 정보가 없습니다. 원문에서 확인하세요.</p>
+      ) : (
+          <>
+            {rows.length>1 && (
+                <label>동 선택 ({rows.length}개)
+                  <select value={selected?.id || ''} onChange={e => setBuildingId(e.target.value)}>
+                    {rows.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                  </select>
+                </label>
+            )}
+            {selected && (
+                <>
+                  <dl>
+                    <div><dt>건물 주용도</dt><dd>{selected.purpose || '미확인'}</dd></div>
+                    <div>
+                      <dt>사용승인일</dt>
+                      <dd>
+                        {approvalDate(selected.approved)}
+                        {age && <small style={{ display: 'block', color: '#6b635b' }}>{age}</small>}
+                      </dd>
+                    </div>
+                    <div><dt>위반건축물 여부</dt><dd>{selected.violation || '미확인'}</dd></div>
+                  </dl>
+                  <small>공공 표제부에 위반 값이 비어 있는 건물이 있어, 호실별 내용은 대장 원문에서 한 번 더 확인하세요.</small>
+                </>
+            )}
+          </>
+      )}
+    </div>
 
-    <div className="evidence"><h4><Building2 size={16}/> 건축물대장</h4>
-      {!building.value ? <p role="status">{building.error || '건물 정보를 조회하고 있습니다.'}</p>
-          : !rows.length ? <p>해당 지번에서 조회된 대장 자료가 없습니다.</p> : <>
-            {rows.length>1 && <label>확인할 건물<select value={buildingId} onChange={e => { setBuildingId(e.target.value); setRecords(({violation:_violation,...rest}) => rest) }}>
-              <option value="">건물을 선택하세요</option>{rows.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select></label>}
-            {selected && <><dl>
-              <div><dt>건물 주용도</dt><dd>{selected.purpose || '미확인'}</dd></div>
-              <div><dt>사용승인일</dt><dd>{approvalDate(selected.approved)}</dd></div>
-              <div><dt>위반건축물 여부</dt><dd>{selected.violation || '미확인'}</dd></div>
-            </dl>
-              <small>호실별 세부 위반 표기는 대장 원문에서 최종 확인하세요.</small></>}
-          </>}
+    <p className="panel-copy">API로 못 가져오는 항목입니다. 계약 전 아래 4가지만 대조하세요.</p>
+    <div className="checks" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      {riskItems.map(([id,name,description]) => (
+          <div key={id} style={{ display: 'flex', flexDirection: 'column', gap: '2px', paddingTop: '8px', borderTop: '1px solid #ece5d8' }}>
+            <strong style={{ fontSize: '14px' }}>{name}</strong>
+            <small style={{ color: '#6b635b' }}>{description}</small>
+          </div>
+      ))}
     </div>
-    <p className="panel-copy">서류에서 확인한 결과를 선택하세요. 위험 신호마다 25점이며 높을수록 주의가 필요합니다.</p>
-    {risk.flags.length>0 && <p className="notice error" role="status"><TriangleAlert size={16}/> 확인된 신호 · {risk.flags.map(([,name]) => name).join(', ')}</p>}
-    <div className="checks">
-      {riskItems.map(([id,name,description]) => <label key={id}>
-        <span><strong>{name}</strong><small>{description}</small></span>
-        <select aria-label={name} value={records[id]?.value || ''} onChange={e => setRecords({ ...records,[id]:{ value:e.target.value } })}>
-          <option value="">미확인</option><option value="no">위험 신호 없음</option><option value="yes">위험 신호 발견</option>
-        </select>
-      </label>)}
-    </div>
+
     <div className="links">
       <a href="https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=15000000098" target="_blank" rel="noreferrer">건축물대장 원문 <ArrowUpRight size={13}/></a>
       <a href="https://www.iros.go.kr/" target="_blank" rel="noreferrer">인터넷등기소 <ArrowUpRight size={13}/></a>
@@ -137,7 +241,6 @@ function KakaoMap({ coords, cctv, env }) {
         level: 4
       })
 
-      // 1. 300m 생활방범 안전 반경 원 표시
       new window.kakao.maps.Circle({
         center,
         radius: 300,
@@ -149,14 +252,12 @@ function KakaoMap({ coords, cctv, env }) {
         map
       })
 
-      // 2. 내 집(매물) 기본 마커 및 라벨 표시
       const homeMarker = new window.kakao.maps.Marker({ position: center, map, zIndex: 10 })
       const info = new window.kakao.maps.InfoWindow({
         content: '<div style="padding:4px 8px;font-size:12px;font-weight:700;color:#251a14;">매물 위치</div>'
       })
       info.open(map, homeMarker)
 
-      // 3. 반경 300m 생활방범 CCTV 마커 (노란 별)
       const cctvImg = new window.kakao.maps.MarkerImage(
               'https://t1.daumcdn.net/localimg/localimages/07/mapapidoc/markerStar.png',
               new window.kakao.maps.Size(24, 35)
@@ -177,7 +278,6 @@ function KakaoMap({ coords, cctv, env }) {
         window.kakao.maps.event.addListener(marker, 'mouseout', () => cctvInfo.close())
       })
 
-      // 4. 가장 가까운 전철역 · 버스정류장 · 주요 편의시설 마커 표시
       if (env?.value) {
         Object.entries(namedPlaces).forEach(([kind, label]) => {
           const live = kind === 'BUS' ? env.value.stops : env.value.groups?.[kind]
@@ -215,51 +315,71 @@ function KakaoMap({ coords, cctv, env }) {
   )
 }
 
-function Night({ env,coords,night,setNight }) {
+function Night({ env,coords }) {
   const cctv = env.value?.cctv
   const nearest = cctv?.points[0]
   const date = nearest?.date || cctv?.date
+  const score = nightScore(cctv, env.value)
   const cctvStatus = env.value ? 'CCTV 자료를 읽을 수 없습니다.' : coords
       ? 'CCTV 거리를 확인하고 있습니다.' : '주소 좌표를 확인할 수 없어 CCTV 거리를 보류합니다.'
-  const change = e => setNight({ ...night,[e.target.name]:e.target.value })
-  return <Panel id="night" title="귀갓길 환경" meta="CCTV · 야간 방문">
-    {cctv ? <p className="notice">{nearest ? '가장 가까운 생활방범 CCTV 약 '+Math.round(nearest.distance)+'m':'자료상 300m 이내 생활방범 CCTV 0곳'} <span className="inline-point">{cctvScore(cctv)}/40점</span><small>{cctv.source}{date && ' · '+date+' 기준'}</small></p>
+  return <Panel id="night" title="귀갓길 환경" meta="CCTV · 주변 거점">
+    {cctv ? <p className="notice">{nearest ? '가장 가까운 생활방범 CCTV 약 '+Math.round(nearest.distance)+'m':'자료상 300m 이내 생활방범 CCTV 0곳'} {score != null && <span className="inline-point">{score}점</span>}<small>{cctv.source}{date && ' · '+date+' 기준'}</small></p>
         : <p className="notice">{env.error || cctvStatus}</p>}
     <KakaoMap cctv={cctv} coords={coords} env={env} />
-    <p className="panel-copy">밤에 직접 걸어본 경로와 현장 상태를 입력하면 귀갓길 점수를 계산합니다.</p>
-    <div className="field-grid night-form">
-      <label>걸어본 경로<input name="route" type="text" maxLength={120} placeholder="예) 두정역에서 건물까지" value={night.route || ''} onChange={change}/></label>
-      <label>방문 시각<input name="time" type="datetime-local" value={night.time || ''} onChange={change}/></label>
-      {[['dark','어두운 구간'],['blocked','시야가 가려진 구간']].map(([id,label]) => <label key={id}>{label}
-        <select name={id} value={night[id] || ''} onChange={change}><option value="">미확인</option><option value="no">없음</option><option value="yes">있음</option></select>
-      </label>)}
-    </div>
   </Panel>
 }
 
 export default function Inspection({ lookup,criteria }) {
   const [submitted,submit] = useState(null)
-  const [records,setRecords] = useState({})
-  const [night,setNight] = useState({})
+  const [buildingId,setBuildingId] = useState('')
+  const [buildingRetry,setBuildingRetry] = useState(0)
+  const [copied,setCopied] = useState(false)
+
+  useEffect(() => {
+    setBuildingId('')
+    setBuildingRetry(0)
+    setCopied(false)
+  }, [lookup.name, lookup.jibun])
+
   const { coords } = lookup
-  const building = useResult('building',lookup.parcel)
+  const building = useResult('building',lookup.parcel,buildingRetry)
   const env = useResult(coords ? 'environment?lat='+coords.lat+'&lon='+coords.lon : null)
   const price = useResult(submitted ? 'price':null,submitted)
-  const risk = riskScore(records)
   const nearby = env.value
-  const scores = [price.value?.score,risk.score,nearby?.access.score,safetyScore(nearby?.cctv,night)]
+  const nScore = nightScore(nearby?.cctv, nearby)
+  const items = building.value?.items || []
+  const picked = items.find(b => b.id === buildingId)
+  const buildingSummary = picked
+      ? (picked.isViolation === true ? '위반건축물 표기 있음' : picked.isViolation === false ? '위반 표기 없음' : '대장 원문 확인 필요')
+      : summarizeBuildings(items) || (building.error ? '서류 대조 필요' : '대장 조회 중')
+  const scores = [price.value?.score, null, nearby?.access.score, nScore]
   const details = [
     price.value ? '유사 거래 '+price.value.count+'건' : price.error ? '실거래 조회 실패' : submitted ? '실거래 조회 중' : '계약 조건 입력 필요',
-    risk.remaining ? risk.flags.length+'개 발견 · '+risk.remaining+'개 미확인' : risk.flags.length+'개 발견 · 높을수록 주의',
+    items.length > 1 ? `조회된 ${items.length}개 동 기준 · 서류 4항목 별도` : '등기·HUG·대장 확인 항목 4가지',
     nearby && nearby.access.score==null ? '일부 시설 자료 미확인'
         : nearby?.access.score!=null ? '교통 '+nearby.access.transport+'점 · 생활시설 '+nearby.access.daily+'점'
             : env.error ? '주변 자료 조회 실패' : coords ? '주변 시설 확인 중' : '좌표 자료 미확인',
-    nearby?.cctv && scores[3]==null ? 'CCTV 배점 · 야간 확인 필요'
-        : scores[3]!=null ? 'CCTV와 야간 방문 기록 반영'
-            : env.error || nearby ? 'CCTV 조회 실패' : coords ? 'CCTV 확인 중' : '좌표 자료 미확인',
+    nScore!=null ? 'CCTV · 300m 생활 거점 반영'
+        : env.error || nearby ? 'CCTV 조회 실패' : coords ? 'CCTV 확인 중' : '좌표 자료 미확인',
   ]
-  const partial = [null,null,nearby?.access.observed ? nearby.access.observed+'점 확인' : null,
-    nearby?.cctv ? cctvScore(nearby.cctv)+'/40점' : null]
+  const partial = [null, buildingSummary, nearby?.access.observed ? nearby.access.observed+'점 확인' : null, null]
+
+  function copySummary() {
+    const nearestCctv = nearby?.cctv?.points?.[0]
+    const lines = [
+      `[안방 매물 점검 요약]`,
+      `주소: ${lookup.name}${lookup.jibun !== lookup.name ? ` (${lookup.jibun})` : ''}`,
+      `가격 경쟁력: ${price.value?.score != null ? `${price.value.score}점 (중앙값의 ${formatNumber(price.value.ratio * 100)}%)` : '조건 미입력'}`,
+      `건물·계약: ${buildingSummary}`,
+      `생활 접근성: ${nearby?.access.score != null ? `${nearby.access.score}점` : nearby?.access.observed ? `${nearby.access.observed}점 확인` : '확인 중'}`,
+      `귀갓길 환경: ${nScore != null ? `${nScore}점${nearestCctv ? ` (최근접 CCTV 약 ${Math.round(nearestCctv.distance)}m)` : ''}` : '확인 중'}`,
+    ]
+    navigator.clipboard?.writeText(lines.join('\n')).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    })
+  }
+
   return <>
     <div className="result-address">
       <div>
@@ -269,7 +389,19 @@ export default function Inspection({ lookup,criteria }) {
       </div>
       <small>{lookup.source}{lookup.sourceDate && <><br/>{dateLabel(lookup.sourceDate)} 기준</>}</small>
     </div>
-    <div className="section-heading score-heading"><h2>항목별 점검 결과</h2><small>100점 기준</small></div>
+    <div className="section-heading score-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
+        <h2>항목별 점검 결과</h2><small>100점 기준</small>
+      </div>
+      <button
+          type="button"
+          className="secondary"
+          onClick={copySummary}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', fontSize: '13px' }}
+      >
+        {copied ? <><Check size={14}/> 복사됨</> : <><Copy size={14}/> 요약 복사</>}
+      </button>
+    </div>
     <div className="score-grid" aria-label="점검 점수">
       {criteria.map(({id,title,icon:Icon},i) => <a href={'#'+id} className="score-card" key={id}>
         <span className="tile-icon"><Icon size={19}/></span><span>{title}</span>
@@ -279,10 +411,15 @@ export default function Inspection({ lookup,criteria }) {
     </div>
     <div className="report-panels">
       <Price submitted={submitted} submit={submit} result={price} lookup={lookup}/>
-      <Contract building={building} records={records} setRecords={setRecords} risk={risk}/>
+      <Contract
+          building={building}
+          buildingId={buildingId}
+          setBuildingId={setBuildingId}
+          onRetry={() => setBuildingRetry(n => n + 1)}
+      />
       <Access env={env} coords={coords}/>
-      <Night env={env} coords={coords} night={night} setNight={setNight}/>
+      <Night env={env} coords={coords}/>
     </div>
-    <div className="attribution"><ClipboardCheck size={14}/> 조회 자료 및 입력한 확인 결과 기준 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap 기여자</a></div>
+    <div className="attribution"><ClipboardCheck size={14}/> 조회 자료 및 확인 안내 기준 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap 기여자</a></div>
   </>
 }

@@ -7,17 +7,32 @@ const monthCache = new Map()
 const categories = ['SW8','CS2','MT1','HP8','PM9','SC4']
 const list = value => value ? (Array.isArray(value) ? value : [value]) : []
 
-async function request(url, headers) {
-  let response
-  try {
-    response = await fetch(url, { headers, signal:AbortSignal.timeout(9500) })
-  } catch {
-    throw new Error('제공처에 연결하지 못했습니다. 잠시 후 다시 조회하세요.')
+async function request(url, headers, retries = 1) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(9500) })
+      if ([401, 403].includes(response.status)) {
+        throw new Error('제공처에서 인증 또는 이용 권한을 확인하지 못했습니다.')
+      }
+      if (!response.ok) {
+        if (attempt < retries && response.status >= 500) {
+          await new Promise(r => setTimeout(r, 600))
+          continue
+        }
+        throw new Error('제공처 응답 오류 (' + response.status + ')')
+      }
+      return await response.text()
+    } catch (err) {
+      if (attempt < retries && !/인증|이용 권한/.test(err.message)) {
+        await new Promise(r => setTimeout(r, 600))
+        continue
+      }
+      if (/인증|이용 권한|응답 오류/.test(err.message)) throw err
+      throw new Error('제공처에 연결하지 못했습니다. 잠시 후 다시 조회하세요.')
+    }
   }
-  if ([401,403].includes(response.status)) throw new Error('제공처에서 인증 또는 이용 권한을 확인하지 못했습니다.')
-  if (!response.ok) throw new Error('제공처 응답 오류 (' + response.status + ')')
-  return response.text()
 }
+
 
 async function publicRows(service, params, key, size = 500) {
   if (!key) throw new Error('서버에 공공데이터 인증키가 설정되지 않았습니다.')
@@ -204,14 +219,21 @@ const safeResult = async operation => {
 export async function getBuildings(parcel) {
   if (!parcel) return { items:[], checked:new Date().toISOString() }
   const titles = await publicRows('BldRgstHubService/getBrTitleInfo',{ ...parcel,_type:'json' },process.env.BUILDING_KEY,10)
-  return { items:titles.map((t,i) => ({
-      id:String(t.mgmBldrgstPk || i),
-      name:[t.bldNm,t.dongNm].filter(Boolean).join(' ') || t.platPlc || '건물 ' + (i+1),
-      purpose:t.mainPurpsCdNm,
-      approved:t.useAprDay,
-      violation:t.vltnBldYn === '1' ? '위반건축물 표기 있음' : t.vltnBldYn === '0' ? '표기 없음 (정상)' : '대장 원문 확인 필요',
-      isViolation: t.vltnBldYn === '1' ? true : t.vltnBldYn === '0' ? false : null,
-    })), checked:new Date().toISOString() }
+  return { items:titles.map((t,i) => {
+      const flag = String(t.vltnBldYn ?? '').trim()
+      const isViolation = flag === '1' || flag.toUpperCase() === 'Y' ? true : false
+      const violation = isViolation
+          ? '위반건축물 표기 있음'
+          : (flag === '0' || flag.toUpperCase() === 'N' ? '표기 없음 (정상)' : '표기 없음 (대장 미기재)')
+      return {
+        id:String(t.mgmBldrgstPk || i),
+        name:[t.bldNm,t.dongNm].filter(Boolean).join(' ') || t.platPlc || '건물 ' + (i+1),
+        purpose:t.mainPurpsCdNm,
+        approved:t.useAprDay,
+        violation,
+        isViolation,
+      }
+    }), checked:new Date().toISOString() }
 }
 
 async function readDeals(region, home, month) {
