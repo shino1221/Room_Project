@@ -88,6 +88,18 @@ small { font-size: .82rem; color: var(--muted); }
 .coverage, .lookup-error { margin-top: 8px; font-size: .84rem; }
 .coverage { color: #d7c7b6; }
 .lookup-error { color: #ffccbc; }
+.recent-searches { grid-column: 1; min-width: 0; margin-top: 17px; }
+.history-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
+.history-heading h2 { color: #e7d9ca; font-size: .86rem; font-weight: 650; }
+.history-clear { border: 0; background: none; padding: 5px 0; color: #d7c7b6; font-size: .8rem; }
+.history-clear:hover { color: var(--lime); }
+.history-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.history-list li { display: flex; align-items: center; border-top: 1px solid #ffffff20; }
+.history-address { flex: 1; min-width: 0; padding: 10px 3px; border: 0; background: none; text-align: left; color: #f7f0e2; font-size: .86rem; }
+.history-address:hover { color: var(--lime); }
+.history-delete { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border: 0; border-radius: 5px; background: none; color: #d7c7b6; }
+.history-delete:hover { color: var(--lime); background: #ffffff0d; }
+.history-error { margin-top: 7px; font-size: .8rem; color: #ffccbc; }
 .overview { padding: 33px 0 49px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 15px; }
 .section-heading p { margin-top: 5px; color: var(--muted); font-size: .94rem; }
@@ -181,7 +193,7 @@ small { font-size: .82rem; color: var(--muted); }
   .hero-layout { grid-template-columns: minmax(0,1fr); padding: 31px 0 22px; }
   .hero-copy p { font-size: .93rem; max-width: 320px; }
   .hero h1 { max-width: 250px; }
-  .door-art { position: absolute; width: 110px; height: 150px; top: 6px; right: -7px; opacity: .55; }
+  .door-art { position: absolute; width: 110px; height: 150px; top: 6px; right: 0; opacity: .55; }
   .wood-frame { transform: scale(.61) translate(-36px,-60px); }
   .desktop-break { display: none; }
   .address-area { margin-top: 18px; }

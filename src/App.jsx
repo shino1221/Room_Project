@@ -10,19 +10,48 @@ const criteria = [
   { id:'night',title:'귀갓길 환경',icon:Moon,short:'생활방범 CCTV와 300m 내 생활 거점 거리',detail:'생활방범 CCTV가 100m 이내이면 60점, 200m 이내이면 40점, 300m 이내이면 20점입니다. 300m 이내 편의점(20점)과 버스정류장·전철역(20점) 여부를 합산해 100점 만점으로 계산합니다.' },
 ]
 
+const historyKey = 'anbang.recentSearches'
+
+function readHistory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(historyKey))
+    if (!Array.isArray(saved)) return []
+
+    const addresses = saved.filter(value => typeof value === 'string' && value.trim() && value.length <= 150)
+    return [...new Set(addresses.map(value => value.trim()))].slice(0, 10)
+  } catch {
+    return []
+  }
+}
+
 export default function App() {
   const [address,setAddress] = useState('')
+  const [history,setHistory] = useState(readHistory)
+  const [historyError,setHistoryError] = useState('')
   const [candidates,setCandidates] = useState([])
   const [lookup,setLookup] = useState(null)
   const [loading,setLoading] = useState(false)
   const [searchingList,setSearchingList] = useState(false)
   const [error,setError] = useState('')
   const request = useRef(null), autoRequest = useRef(null), dialog = useRef(null), results = useRef(null)
+  const historyRef = useRef(history)
+  const autoTimer = useRef(null)
   const skipAutoRef = useRef(false)
 
   useEffect(() => () => {
     request.current?.abort()
     autoRequest.current?.abort()
+  },[])
+
+  useEffect(() => {
+    const syncHistory = event => {
+      if (event.key === historyKey || event.key === null) {
+        historyRef.current = readHistory()
+        setHistory(historyRef.current)
+      }
+    }
+    window.addEventListener('storage', syncHistory)
+    return () => window.removeEventListener('storage', syncHistory)
   },[])
 
   useEffect(() => {
@@ -38,7 +67,7 @@ export default function App() {
       return
     }
 
-    const timer = setTimeout(async () => {
+    autoTimer.current = setTimeout(async () => {
       autoRequest.current?.abort()
       const controller = new AbortController()
       autoRequest.current = controller
@@ -56,17 +85,39 @@ export default function App() {
       }
     }, 300)
 
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(autoTimer.current)
+      autoRequest.current?.abort()
+    }
   }, [address])
 
-  async function check(e) {
-    e.preventDefault()
-    const value = address.trim()
+  function updateHistory(next) {
+    historyRef.current = next
+    setHistory(next)
+    try {
+      if (next.length) localStorage.setItem(historyKey, JSON.stringify(next))
+      else localStorage.removeItem(historyKey)
+      setHistoryError('')
+    } catch {
+      setHistoryError('브라우저 저장소를 사용할 수 없어 기록 변경이 이번 탭에만 적용됩니다.')
+    }
+  }
+
+  function showResult(data) {
+    setLookup(data)
+    const value = data.name.replace(/\s*\([^)]*\)\s*$/, '').trim()
+    updateHistory([value, ...historyRef.current.filter(item => item !== value)].slice(0, 10))
+    requestAnimationFrame(() => results.current?.focus({preventScroll:true}))
+  }
+
+  async function searchAddress(value) {
     if (!value) {
       setError('도로명주소 또는 지번을 입력하세요.')
       return
     }
+    clearTimeout(autoTimer.current)
     autoRequest.current?.abort()
+    setSearchingList(false)
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
@@ -76,11 +127,11 @@ export default function App() {
     setLookup(null)
     try {
       const data = await api('address',{address:value},controller.signal)
+      if (controller.signal.aborted) return
       if (Array.isArray(data?.candidates) && data.candidates.length > 0) {
         setCandidates(data.candidates)
       } else {
-        setLookup(data)
-        requestAnimationFrame(() => results.current?.focus({preventScroll:true}))
+        showResult(data)
       }
     } catch(err) {
       if (!controller.signal.aborted) setError(err.message)
@@ -89,14 +140,29 @@ export default function App() {
     }
   }
 
+  function check(e) {
+    e.preventDefault()
+    searchAddress(address.trim())
+  }
+
+  function searchHistory(value) {
+    // 기록에는 주소만 저장하고 점검 자료는 다시 조회한다.
+    skipAutoRef.current = address !== value
+    setAddress(value)
+    searchAddress(value)
+  }
+
   function selectCandidate(item) {
-    skipAutoRef.current = true
+    skipAutoRef.current = address !== item.queryValue
+    clearTimeout(autoTimer.current)
     autoRequest.current?.abort()
+    request.current?.abort()
+    setLoading(false)
+    setSearchingList(false)
     setAddress(item.queryValue)
     setCandidates([])
     setError('')
-    setLookup(item.lookup)
-    requestAnimationFrame(() => results.current?.focus({preventScroll:true}))
+    showResult(item.lookup)
   }
 
   return <>
@@ -186,6 +252,23 @@ export default function App() {
               </div>
           )}
         </div>
+        {(history.length > 0 || historyError) && <section className="recent-searches" aria-label="최근 검색">
+          {history.length > 0 && <>
+            <div className="history-heading">
+              <h2>최근 검색</h2>
+              <button type="button" className="history-clear" onClick={() => updateHistory([])}>전체 기록 삭제</button>
+            </div>
+            <ul className="history-list">
+              {history.map(value => <li key={value}>
+                <button type="button" className="history-address" onClick={() => searchHistory(value)}>{value}</button>
+                <button type="button" className="history-delete" aria-label={value+' 검색 기록 삭제'} onClick={() => updateHistory(history.filter(item => item !== value))}>
+                  <X size={16} aria-hidden="true"/>
+                </button>
+              </li>)}
+            </ul>
+          </>}
+          {historyError && <p className="history-error" role="status">{historyError}</p>}
+        </section>}
       </div></section>
       {lookup ? <section className="shell report-wrap" ref={results} tabIndex={-1} aria-label="주소 점검 결과">
         <Inspection key={lookup.name} lookup={lookup} criteria={criteria}/>
