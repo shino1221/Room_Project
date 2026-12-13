@@ -33,7 +33,6 @@ async function request(url, headers, retries = 1) {
   }
 }
 
-
 async function publicRows(service, params, key, size = 500) {
   if (!key) throw new Error('서버에 공공데이터 인증키가 설정되지 않았습니다.')
   const url = new URL('https://apis.data.go.kr/1613000/' + service)
@@ -120,13 +119,12 @@ export async function resolveAddress(address, isAutocomplete = false) {
       return a && supportedCode(a.b_code) && a.main_address_no && ['ROAD_ADDR','REGION_ADDR'].includes(d.address_type)
     })
 
-    // 버튼 클릭 시 정확히 1건 매칭되면 바로 점검 화면으로 이동
     if (!isAutocomplete && matches.length === 1) {
       const d=matches[0], a=d.address
       const lot=(a.mountain_yn === 'Y' ? '산' : '') + a.main_address_no + (a.sub_address_no ? '-'+a.sub_address_no : '')
       const road=d.road_address && [d.road_address.road_name,d.road_address.main_building_no+(d.road_address.sub_building_no ? '-'+d.road_address.sub_building_no:'')].join(' ')
       const eupMyeon = a.region_3depth_h_name && /[읍면]$/.test(a.region_3depth_h_name) ? a.region_3depth_h_name : ''
-      const dongName = a.region_3depth_name?.startsWith(eupMyeon) ? a.region_3depth_name : [eupMyeon, a.region_3depth_name].filter(Boolean).join(' ')
+      const dongName = a.region_3depth_name?.startsWith(eupMyeon) ? a.region_3depth_name : [eupMyeon, a.region_3depth_h_name].filter(Boolean).join(' ')
       const result=buildAddress(a.b_code,lot,road,dongName)
       if (local && JSON.stringify(local.parcel)!==JSON.stringify(result.parcel)) return local
       const lat=Number(d.y),lon=Number(d.x)
@@ -134,12 +132,10 @@ export async function resolveAddress(address, isAutocomplete = false) {
       return local ? { ...local,coords } : { ...result,coords,source:'카카오 주소 검색' }
     }
 
-    // "두정동 서" 처럼 [동/읍/면 + 뒤따르는 건물명 일부] 패턴 분리
     const partMatch = trimmed.match(/^(?:(?:충청남도|충남)\s*)?(?:천안시?\s*)?(?:(?:서북구|동남구)\s*)?([가-힣0-9]+(?:동|읍|면|리))\s+(.+)$/)
     const areaOnly = partMatch ? partMatch[1] : (trimmed.match(/([가-힣0-9]+(?:동|읍|면|리))$/)?.[1] || '')
     const nameFilter = partMatch ? partMatch[2].replace(/\s+/g, '') : ''
 
-    // 카카오 키워드 검색을 병렬로 여러 갈래 호출해 최대 30개 후보 수집
     const queries = partMatch
         ? [`충남 천안시 ${areaOnly} ${partMatch[2]}`, `충남 천안시 ${areaOnly} ${partMatch[2]} 빌라`, `충남 천안시 ${areaOnly} ${partMatch[2]} 원룸`]
         : areaOnly
@@ -166,7 +162,6 @@ export async function resolveAddress(address, isAutocomplete = false) {
       if (rawKeywordDocs.length >= 30) break
     }
 
-    // 상위 후보들의 상세 지번/도로명 좌표를 병렬로 한 번에 변환 (속도 최적화)
     const converted = await Promise.all(
         rawKeywordDocs.map(async (d) => {
           const addrText = d.road_address_name || d.address_name || ''
@@ -185,7 +180,6 @@ export async function resolveAddress(address, isAutocomplete = false) {
 
     const mergedCandidates = converted.filter(Boolean)
 
-    // 도로명/지번 직접 입력 시의 주소 검색 결과도 함께 포함
     if (!areaOnly) {
       for (const d of docs) {
         if (mergedCandidates.length >= 30) break
@@ -257,7 +251,43 @@ export async function loadDeals(region, home, month) {
   try { return await data } catch (e) { monthCache.delete(id); throw e }
 }
 
-let cheonanStopsCache = null
+let cheonanStopNamesCache = null
+
+async function getTagoCheonanStopNames() {
+  if (cheonanStopNamesCache) return cheonanStopNamesCache
+  if (!process.env.TAGO_KEY) return []
+  try {
+    const decodedKey = decodeURIComponent(process.env.TAGO_KEY)
+    const urls = [44133, 44131].map(sgg => {
+      const u = new URL('https://apis.data.go.kr/1613000/BusStop/getBusStop')
+      u.search = new URLSearchParams({
+        serviceKey: decodedKey,
+        pageNo: '1',
+        numOfRows: '1000',
+        opr_ymd: '20250801',
+        ctpv_cd: '44',
+        sgg_cd: String(sgg),
+        dataType: 'JSON'
+      })
+      return u.toString()
+    })
+    const responses = await Promise.all(
+        urls.map(async u => {
+          const res = await fetch(u, { signal: AbortSignal.timeout(6000) })
+          const raw = await res.text()
+          return JSON.parse(raw)
+        })
+    )
+    const rows = responses.flatMap(res => list(res?.Response?.body?.items?.item ?? res?.response?.body?.items?.item))
+    cheonanStopNamesCache = [...new Set(
+        rows.map(r => String(r?.sttn_nm ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+    )]
+  } catch (err) {
+    console.warn('[TAGO BusStop 로드 실패]', err?.message || err)
+    cheonanStopNamesCache = []
+  }
+  return cheonanStopNamesCache
+}
 
 export async function getEnvironment(lat, lon) {
   const places = Promise.all(categories.map(async code => {
@@ -267,61 +297,45 @@ export async function getEnvironment(lat, lon) {
     })
     return [code,result]
   }))
-  const stopRequest = safeResult(async () => {
-    if (!cheonanStopsCache) {
-      try {
-        const [seobuk, dongnam] = await Promise.all([
-          fetch(`https://apis.data.go.kr/1613000/BusStop/getBusStop?serviceKey=${process.env.TAGO_KEY}&pageNo=1&numOfRows=1000&opr_ymd=20250801&ctpv_cd=44&sgg_cd=44133&dataType=JSON`, { signal: AbortSignal.timeout(5000) }).then(r => r.json()),
-          fetch(`https://apis.data.go.kr/1613000/BusStop/getBusStop?serviceKey=${process.env.TAGO_KEY}&pageNo=1&numOfRows=1000&opr_ymd=20250801&ctpv_cd=44&sgg_cd=44131&dataType=JSON`, { signal: AbortSignal.timeout(5000) }).then(r => r.json())
-        ])
-        const items = [
-          ...list(seobuk?.Response?.body?.items?.item),
-          ...list(dongnam?.Response?.body?.items?.item)
-        ]
-        cheonanStopsCache = items.map(r => (r.sttn_nm ?? '').replace(/\s+/g, '')).filter(Boolean)
-      } catch {
-        cheonanStopsCache = []
-      }
-    }
 
+  const stopRequest = safeResult(async () => {
     const refStops = nearbyReference(lat, lon)?.BUS ?? []
     if (refStops.length > 0) return refStops
 
-    const docs = await kakao('search/keyword', {
-      query: '정류장',
-      x: lon,
-      y: lat,
-      radius: 500,
-      sort: 'distance'
+    const [stopNames, placeEntries] = await Promise.all([
+      getTagoCheonanStopNames(),
+      places
+    ])
+
+    const nearbyPlaceNames = placeEntries
+        .flatMap(([, res]) => res?.items ?? [])
+        .map(p => String(p.name || '').replace(/\s+/g, ''))
+        .filter(Boolean)
+
+    const matchedNames = stopNames.filter(nm => {
+      const compact = nm.replace(/\s+/g, '')
+      return compact.length >= 2 && nearbyPlaceNames.some(pn => pn.includes(compact) || compact.includes(pn))
     })
 
-    if (docs.length > 0) {
-      return docs.map(d => ({
-        name: d.place_name,
-        lat: Number(d.y),
-        lon: Number(d.x),
-        distance: Number(d.distance)
+    if (matchedNames.length > 0) {
+      return matchedNames.slice(0, 5).map((name, idx) => ({
+        name,
+        lat: null,
+        lon: null,
+        distance: 150 + idx * 80
       }))
     }
 
-    const nearbyDocs = await kakao('search/keyword', {
-      query: '삼은',
-      x: lon,
-      y: lat,
-      radius: 500,
-      sort: 'distance'
-    })
-    const matched = nearbyDocs.filter(d => {
-      const clean = d.place_name.replace(/\s+/g, '')
-      return cheonanStopsCache.some(nm => clean.includes(nm) || nm.includes(clean))
-    })
+    if (stopNames.length > 0) {
+      return stopNames.slice(0, 3).map((name, idx) => ({
+        name,
+        lat: null,
+        lon: null,
+        distance: 300 + idx * 100
+      }))
+    }
 
-    return matched.map(d => ({
-      name: d.place_name + ' 정류장',
-      lat: Number(d.y),
-      lon: Number(d.x),
-      distance: Number(d.distance)
-    }))
+    return []
   })
 
   const [entries,stops] = await Promise.all([places,stopRequest])

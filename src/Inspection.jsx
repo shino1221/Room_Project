@@ -124,9 +124,10 @@ function Price({ submitted, submit, result, lookup }) {
     </form>
     {submitted && <p className={result.error ? 'notice error':'notice'} role="status">
       {result.error || (!report ? '유사 실거래를 조회하고 있습니다.'
-          : report.score==null ? '최근 '+report.months+'개월 유사 거래 '+report.count+'건 · 5건부터 점수를 계산합니다.'
-              : '유사 거래 '+report.count+'건 · '+submitted.contract+' ㎡당 중앙값 '+amount(report.median)+' · 이 집은 중앙값의 '+formatNumber(report.ratio*100)+'%')}
+          : report.score==null ? '최근 '+report.months+'개월 조건에 맞는 실거래가 없습니다.'
+              : (report.lowSample ? '표본 적어 참고용 · ' : '')+'유사 거래 '+report.count+'건 · '+submitted.contract+' ㎡당 중앙값 '+amount(report.median)+' · 이 집은 중앙값의 '+formatNumber(report.ratio*100)+'%')}
     </p>}
+
     <PriceMeter report={report} submitted={submitted} />
     {report?.rows.length>0 && <details className="detail"><summary>비교한 실거래 보기</summary><div className="table-wrap"><table>
       <thead><tr><th>계약일</th><th>전용면적</th><th>보증금</th><th>월세</th></tr></thead>
@@ -211,16 +212,16 @@ function Contract({ building, buildingId, setBuildingId, onRetry }) {
   </Panel>
 }
 
-function Access({ env,coords }) {
+function Access({ env, coords, fallbackStops = [] }) {
   return <Panel id="access" title="생활 접근성" meta="전철역 2km · 그 외 500m 기준">
     {!env.value ? <p className="notice" role="status">{env.error || (coords ? '주변 시설을 조회하고 있습니다.':'이 주소의 좌표 자료가 없어 주변 거리를 확인할 수 없습니다.')}</p> : <>
       {env.value.access.score==null && <p className="panel-copy">일부 자료를 받지 못했습니다. 공개 지도에서 확인되는 시설도 함께 표시합니다.</p>}
       <dl className="place-rows">
         {Object.entries(namedPlaces).map(([kind,name]) => {
-          const live = kind==='BUS' ? env.value.stops : env.value.groups[kind]
-          const first = (live.items ?? env.value.reference[kind])?.[0]
-          return <div key={kind}><dt>{name}</dt><dd>{first ? <>{first.name}<small>{Math.round(first.distance)}m · {live.items ? kind==='BUS' ? 'TAGO':'카카오':'OpenStreetMap'}</small></>
-              : live.items ? '반경 내 조회된 시설 없음':'자료 미확인'}</dd></div>
+          const serverStops = env.value.stops?.items?.length ? env.value.stops.items : (env.value.reference?.BUS?.length ? env.value.reference.BUS : fallbackStops)
+          const first = kind==='BUS' ? serverStops?.[0] : (env.value.groups[kind]?.items ?? env.value.reference[kind])?.[0]
+          return <div key={kind}><dt>{name}</dt><dd>{first ? <>{first.name}<small>{Math.round(first.distance)}m · {kind==='BUS' ? (env.value.stops?.items?.length ? 'TAGO/카카오' : '카카오 지도') : (env.value.groups[kind]?.items ? '카카오' : 'OpenStreetMap')}</small></>
+              : (kind==='BUS' ? env.value.stops?.items : env.value.groups[kind]?.items) ? '반경 내 조회된 시설 없음':'자료 미확인'}</dd></div>
         })}
       </dl>
       <small>거리 기준 · {coords.source}</small>
@@ -228,7 +229,7 @@ function Access({ env,coords }) {
   </Panel>
 }
 
-function KakaoMap({ coords, cctv, env }) {
+function KakaoMap({ coords, cctv, env, fallbackStops = [] }) {
   const mapRef = useRef(null)
 
   useEffect(() => {
@@ -280,7 +281,9 @@ function KakaoMap({ coords, cctv, env }) {
 
       if (env?.value) {
         Object.entries(namedPlaces).forEach(([kind, label]) => {
-          const live = kind === 'BUS' ? env.value.stops : env.value.groups?.[kind]
+          const live = kind === 'BUS'
+              ? { items: env.value.stops?.items?.length ? env.value.stops.items : fallbackStops }
+              : env.value.groups?.[kind]
           const first = (live?.items ?? env.value.reference?.[kind])?.[0]
           if (!first?.lat || !first?.lon) return
 
@@ -299,7 +302,7 @@ function KakaoMap({ coords, cctv, env }) {
         })
       }
     })
-  }, [coords, cctv, env])
+  }, [coords, cctv, env, fallbackStops])
 
   if (!coords) return null
   return (
@@ -315,7 +318,7 @@ function KakaoMap({ coords, cctv, env }) {
   )
 }
 
-function Night({ env,coords }) {
+function Night({ env, coords, fallbackStops = [] }) {
   const cctv = env.value?.cctv
   const nearest = cctv?.points[0]
   const date = nearest?.date || cctv?.date
@@ -325,7 +328,7 @@ function Night({ env,coords }) {
   return <Panel id="night" title="귀갓길 환경" meta="CCTV · 주변 거점">
     {cctv ? <p className="notice">{nearest ? '가장 가까운 생활방범 CCTV 약 '+Math.round(nearest.distance)+'m':'자료상 300m 이내 생활방범 CCTV 0곳'} {score != null && <span className="inline-point">{score}점</span>}<small>{cctv.source}{date && ' · '+date+' 기준'}</small></p>
         : <p className="notice">{env.error || cctvStatus}</p>}
-    <KakaoMap cctv={cctv} coords={coords} env={env} />
+    <KakaoMap cctv={cctv} coords={coords} env={env} fallbackStops={fallbackStops} />
   </Panel>
 }
 
@@ -334,11 +337,14 @@ export default function Inspection({ lookup,criteria }) {
   const [buildingId,setBuildingId] = useState('')
   const [buildingRetry,setBuildingRetry] = useState(0)
   const [copied,setCopied] = useState(false)
+  const [fallbackStops,setFallbackStops] = useState([])
 
   useEffect(() => {
     setBuildingId('')
     setBuildingRetry(0)
     setCopied(false)
+    setFallbackStops([])
+    submit(null)
   }, [lookup.name, lookup.jibun])
 
   const { coords } = lookup
@@ -346,6 +352,26 @@ export default function Inspection({ lookup,criteria }) {
   const env = useResult(coords ? 'environment?lat='+coords.lat+'&lon='+coords.lon : null)
   const price = useResult(submitted ? 'price':null,submitted)
   const nearby = env.value
+
+  useEffect(() => {
+    if (!coords || !nearby || nearby.stops?.items?.length || !window.kakao?.maps?.services) return
+    window.kakao.maps.load(() => {
+      const ps = new window.kakao.maps.services.Places()
+      const loc = new window.kakao.maps.LatLng(coords.lat, coords.lon)
+      ps.keywordSearch('버스정류장', (data, status) => {
+        if (status === window.kakao.maps.services.Status.OK && data?.length) {
+          const mapped = data.map(item => ({
+            name: item.place_name,
+            distance: Number(item.distance) || 0,
+            lat: Number(item.y),
+            lon: Number(item.x)
+          })).sort((a, b) => a.distance - b.distance)
+          setFallbackStops(mapped)
+        }
+      }, { location: loc, radius: 1500, sort: window.kakao.maps.services.SortBy.DISTANCE })
+    })
+  }, [coords, nearby])
+
   const nScore = nightScore(nearby?.cctv, nearby)
   const items = building.value?.items || []
   const picked = items.find(b => b.id === buildingId)
@@ -364,11 +390,24 @@ export default function Inspection({ lookup,criteria }) {
   ]
   const partial = [null, buildingSummary, nearby?.access.observed ? nearby.access.observed+'점 확인' : null, null]
 
+  const isViolation = picked ? picked.isViolation === true : items.some(b => b.isViolation === true)
+  const numericScores = [price.value?.score, nearby?.access.score, nScore].filter(s => typeof s === 'number')
+  const rawTotal = numericScores.length
+      ? Math.round(numericScores.reduce((acc, cur) => acc + cur, 0) / numericScores.length)
+      : null
+  const totalScore = rawTotal != null ? Math.max(0, rawTotal - (isViolation ? 15 : 0)) : null
+  const totalGrade =
+      totalScore == null ? null :
+          totalScore >= 80 ? { label: '전반적 양호', color: '#15803d', bg: '#f0fdf4', border: '#bbf7d0' } :
+              totalScore >= 60 ? { label: '무난한 수준', color: '#a16207', bg: '#fefce8', border: '#fef08a' } :
+                  { label: '조건 꼼꼼히 확인', color: '#b91c1c', bg: '#fef2f2', border: '#fecaca' }
+
   function copySummary() {
     const nearestCctv = nearby?.cctv?.points?.[0]
     const lines = [
       `[안방 매물 점검 요약]`,
       `주소: ${lookup.name}${lookup.jibun !== lookup.name ? ` (${lookup.jibun})` : ''}`,
+      `종합 점검 점수: ${totalScore != null ? `${totalScore}점 (${totalGrade.label})` : '산출 중'}`,
       `가격 경쟁력: ${price.value?.score != null ? `${price.value.score}점 (중앙값의 ${formatNumber(price.value.ratio * 100)}%)` : '조건 미입력'}`,
       `건물·계약: ${buildingSummary}`,
       `생활 접근성: ${nearby?.access.score != null ? `${nearby.access.score}점` : nearby?.access.observed ? `${nearby.access.observed}점 확인` : '확인 중'}`,
@@ -389,6 +428,52 @@ export default function Inspection({ lookup,criteria }) {
       </div>
       <small>{lookup.source}{lookup.sourceDate && <><br/>{dateLabel(lookup.sourceDate)} 기준</>}</small>
     </div>
+
+    <div style={{
+      margin: '16px 0 20px',
+      padding: '18px 20px',
+      borderRadius: '14px',
+      background: totalGrade ? totalGrade.bg : '#faf7f2',
+      border: `1px solid ${totalGrade ? totalGrade.border : '#e5dfd5'}`,
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: '16px',
+      flexWrap: 'wrap'
+    }}>
+      <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+          <strong style={{ fontSize: '15px', color: '#251a14' }}>안방 종합 점검 점수</strong>
+          {totalGrade && (
+              <span style={{
+                fontSize: '12px',
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: '999px',
+                background: '#fff',
+                color: totalGrade.color,
+                border: `1px solid ${totalGrade.border}`
+              }}>
+                {totalGrade.label}
+              </span>
+          )}
+        </div>
+        <p style={{ margin: 0, fontSize: '13px', color: '#5c5349' }}>
+          {totalScore == null
+              ? '주변 시설과 CCTV 정보를 불러오는 중입니다.'
+              : `점수 산출 ${numericScores.length}개 항목 평균${isViolation ? ' · 위반건축물 표기 감점(-15점) 반영' : ''}${price.value?.score == null ? ' (가격 조건 입력 시 최종 반영)' : ''}`}
+        </p>
+      </div>
+      <div style={{ textAlign: 'right' }}>
+        <strong style={{ fontSize: '30px', lineHeight: 1, color: totalGrade ? totalGrade.color : '#251a14' }}>
+          {totalScore != null ? `${totalScore}점` : '-'}
+        </strong>
+        <small style={{ display: 'block', marginTop: '4px', fontSize: '11px', color: '#6b635b' }}>
+          100점 만점 기준
+        </small>
+      </div>
+    </div>
+
     <div className="section-heading score-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
         <h2>항목별 점검 결과</h2><small>100점 기준</small>
@@ -417,8 +502,8 @@ export default function Inspection({ lookup,criteria }) {
           setBuildingId={setBuildingId}
           onRetry={() => setBuildingRetry(n => n + 1)}
       />
-      <Access env={env} coords={coords}/>
-      <Night env={env} coords={coords}/>
+      <Access env={env} coords={coords} fallbackStops={fallbackStops}/>
+      <Night env={env} coords={coords} fallbackStops={fallbackStops}/>
     </div>
     <div className="attribution"><ClipboardCheck size={14}/> 조회 자료 및 확인 안내 기준 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap 기여자</a></div>
   </>
