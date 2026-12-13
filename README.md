@@ -33,6 +33,14 @@ CCTV 파일은 서버 시작 시 읽는다. 새 자료를 받으면 같은 이�
 
 서버는 `.env.local`의 키를 사용한다. 다른 환경에서는 `.env.example`을 복사해 서비스별 승인 키를 입력한다. 카카오는 앱의 카카오맵 사용 설정을 켜야 한다. 출처가 다른 키는 `BUILDING_KEY`, `RENT_KEY`, `ROW_RENT_KEY`, `APT_RENT_KEY`, `TAGO_KEY`, `KAKAO_REST_KEY`로 전달한다.
 
+## GitHub Pages 배포
+
+저장소의 Settings → Pages → Source를 GitHub Actions로 설정한다. `.github/workflows/deploy.yml`을 `main` 브랜치에 반영하면 React를 빌드한 `dist` 폴더가 자동 배포된다. Actions에서 해당 실행의 성공 여부를 확인한다. 접속 주소는 `https://shino1221.github.io/Room_Project/`이다.
+
+주소·건축물대장·시세 조회에는 별도로 실행한 Express 서버가 필요하다. Settings → Secrets and variables → Actions → Variables에 `VITE_API_BASE`를 서버의 HTTPS 주소로 등록한 뒤 다시 배포한다. 서버의 `FRONTEND_ORIGIN`은 `https://shino1221.github.io`로 설정한다. 공공데이터와 카카오 REST 키는 서버 환경변수에 설정한다.
+
+카카오맵의 JavaScript SDK 도메인에도 `https://shino1221.github.io`를 등록한다.
+
 ## 확인
 
 ```powershell
